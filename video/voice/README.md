@@ -15,7 +15,7 @@ video/voice/08.m4a     the measured result
 video/voice/09.m4a     honest limits
 ```
 
-The words are in `../../SPEAKING_SCRIPT.md`.
+The words are in `../../docs/archive/SPEAKING_SCRIPT.md`.
 
 **Timing does not matter.** The build measures each of your clips and holds its
 slide for exactly that long. Speak at whatever pace is natural — slower is

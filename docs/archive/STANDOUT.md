@@ -1,5 +1,8 @@
 # What is unusual here
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 Six things, each with the file that proves it. Every one is a command a reviewer
 can run, not a claim in a README.
 

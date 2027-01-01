@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from ap2_min.models import paise_to_inr_str
@@ -110,9 +110,8 @@ def create_app(gateway: Gateway | None = None) -> FastAPI:
             "<p>An implementation of Google's <b>Agent Payments Protocol (AP2 v0.2)</b> "
             "for Razorpay. A shopping agent can buy from a merchant here, and every "
             "money action is verified in deterministic code before a rupee moves.</p>"
-            "<p><b>Test rail only.</b> No Razorpay credentials exist in this "
-            "environment and no live path exists in the code, so nothing here can "
-            "move real money.</p>"
+            "<p><b>Test mode only.</b> The gateway refuses any live Razorpay key, so "
+            "nothing here can move real money.</p>"
             f"<p>Rail: <code>{wired.rail.name}</code> · "
             f"{len(wired.catalog.products)} SKUs · "
             f"{wired.audit.count()} audit rows</p>"
@@ -144,8 +143,8 @@ def create_app(gateway: Gateway | None = None) -> FastAPI:
         )
 
     @app.get("/audit")
-    def audit_trail(limit: int = 200) -> JSONResponse:
-        """The audit chain, plus the verification result.
+    def audit_trail(limit: int = Query(default=200, ge=1, le=1000)) -> JSONResponse:
+        """The newest ``limit`` audit rows, plus the verification of the whole chain.
 
         Read-only, and it publishes the tip hash: anyone who records the tip today
         can detect truncation tomorrow, which is the one tamper a self-contained
@@ -163,7 +162,7 @@ def create_app(gateway: Gateway | None = None) -> FastAPI:
                 "hash": row.hash,
                 "prev_hash": row.prev_hash,
             }
-            for row in wired.audit.rows(limit=limit)
+            for row in wired.audit.tail(limit)
         ]
         return JSONResponse(
             {

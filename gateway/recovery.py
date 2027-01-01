@@ -108,14 +108,18 @@ class CircuitBreaker:
     def record_transport_failure(self) -> bool:
         """Count a timeout or unreachable rail. Returns True if this tripped it."""
         self._consecutive_failures += 1
-        if self._consecutive_failures >= self.policy.failure_threshold and self._opened_at is None:
+        probe_failed = self.state is BreakerState.HALF_OPEN
+        threshold_hit = (
+            self._opened_at is None and self._consecutive_failures >= self.policy.failure_threshold
+        )
+        if probe_failed or threshold_hit:
             self._opened_at = self._clock()
             return True
         return False
 
     def record_decline(self) -> None:
-        """A decline is a healthy rail. It resets the consecutive-failure run."""
-        self._consecutive_failures = 0
+        """A decline is a healthy rail: it answered. Same effect as a success."""
+        self.record_success()
 
     def record_success(self) -> None:
         self._consecutive_failures = 0
@@ -259,20 +263,14 @@ class RecoveryPlaybook:
                         "reason": stock_reason,
                         "payment_mandate_id": decision.payment_mandate_id,
                     },
-                    f"Stopped before attempt {index + 1}: {stock_reason}. Nothing was charged.",
+                    f"Stopped before attempt {index + 1}: {stock_reason}.",
                 )
-                outcome = self.processor.finalise_failure(
+                return self._close(
                     decision,
                     checkout,
+                    tried,
                     failure_code=FailureCode.STOCK_UNAVAILABLE,
                     failure_reason=stock_reason,
-                    attempts=max(len(tried), 1),
-                    method=method,
-                )
-                return RecoveryResult(
-                    outcome=outcome,
-                    attempts=len(tried),
-                    methods_tried=tuple(tried),
                     human_reason=stock_reason,
                 )
 
@@ -302,19 +300,13 @@ class RecoveryPlaybook:
                         "instrument cannot fix a rejected request, so recovery stops here "
                         f"instead of trying {len(methods) - index - 1} more.",
                     )
-                    outcome = self.processor.finalise_failure(
+                    return self._close(
                         decision,
                         checkout,
+                        tried,
                         failure_code=exc.failure_code or FailureCode.NOT_RETRYABLE,
                         failure_reason=exc.message,
-                        attempts=len(tried),
-                        method=method,
-                    )
-                    return RecoveryResult(
-                        outcome=outcome,
-                        attempts=len(tried),
-                        methods_tried=tuple(tried),
-                        human_reason=(f"Payment failed and could not be retried: {exc.message}"),
+                        human_reason=f"Payment failed and could not be retried: {exc.message}",
                     )
                 self._note_fallback(index, methods, method, exc.message)
                 continue
@@ -379,25 +371,58 @@ class RecoveryPlaybook:
                 "last_error": last_error,
                 "payment_mandate_id": decision.payment_mandate_id,
             },
-            f"All {len(tried)} permitted attempts failed ({', '.join(tried)}). Stopping, as the "
-            "playbook requires. Nothing was charged.",
+            f"All {len(tried)} permitted attempts ended without a confirmed payment "
+            f"({', '.join(tried)}). Stopping, as the playbook requires.",
         )
-        outcome = self.processor.finalise_failure(
+        return self._close(
             decision,
             checkout,
+            tried,
             failure_code=FailureCode.EXHAUSTED,
             failure_reason=last_error,
-            attempts=len(tried),
-            method=tried[-1] if tried else None,
-        )
-        return RecoveryResult(
-            outcome=outcome,
-            attempts=len(tried),
-            methods_tried=tuple(tried),
             human_reason=f"Payment failed after {len(tried)} attempts: {last_error}",
         )
 
     # -- helpers ------------------------------------------------------------
+
+    def _close(
+        self,
+        decision: Decision,
+        checkout: CheckoutMandateContents,
+        tried: list[str],
+        *,
+        failure_code: str,
+        failure_reason: str,
+        human_reason: str,
+    ) -> RecoveryResult:
+        """End the run without a capture — unless the rail says there was one.
+
+        Every failing exit comes through here. ``finalise_failure`` probes the rail
+        before signing anything, so this has three endings: a failure receipt, a
+        late-discovered capture, or a deferral when the rail cannot say.
+        """
+        try:
+            outcome = self.processor.finalise_failure(
+                decision,
+                checkout,
+                failure_code=failure_code,
+                failure_reason=failure_reason,
+                attempts=max(len(tried), 1),
+                method=tried[-1] if tried else None,
+            )
+        except RailError as exc:
+            return self._defer(decision, tried, reason=str(exc))
+        if outcome.captured:
+            human_reason = (
+                f"Paid ₹{paise_to_inr_str(outcome.receipt.amount)}: an attempt that appeared "
+                "to fail had in fact captured."
+            )
+        return RecoveryResult(
+            outcome=outcome,
+            attempts=len(tried),
+            methods_tried=tuple(tried),
+            human_reason=human_reason,
+        )
 
     def _note_fallback(self, index: int, methods: list[str], method: str, error: str) -> None:
         remaining = methods[index + 1 :]
@@ -427,8 +452,8 @@ class RecoveryPlaybook:
         through.
         """
         human = (
-            f"Deferred: {reason}. The mandate has not been spent and can be presented again "
-            "once the rail recovers."
+            f"Deferred: {reason}. No receipt was issued, so the same mandate can be presented "
+            "again once the rail recovers; earlier attempts are checked before any new charge."
         )
         self.audit.append(
             ROLE_MPP,

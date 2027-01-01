@@ -1,5 +1,8 @@
 # Status
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 **Everything runs. Nothing is broken. Nothing was cut.**
 
 Triage found the build already green; the only defect was the report line

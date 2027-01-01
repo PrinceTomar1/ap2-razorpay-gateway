@@ -24,6 +24,12 @@ services:
         value: "3.12.7"
       - key: PAYMENT_RAIL
         value: fake            # the only safe default; never change this here
+      - key: DEMO_SEED_HOLD
+        value: "1"             # so the page has something to approve. No PIN is
+                               # set here on purpose: anyone may click, because
+                               # the fake rail means nothing is at stake.
+      - key: GATEWAY_PUBLIC_URL
+        value: https://ap2-razorpay-gateway.onrender.com
       - key: LLM_PROVIDER
         value: fake
       - key: GATEWAY_DB

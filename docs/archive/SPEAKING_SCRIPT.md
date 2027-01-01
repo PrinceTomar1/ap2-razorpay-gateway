@@ -1,5 +1,8 @@
 # SPEAKING SCRIPT — RECORD ONE FILE PER SLIDE
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 TEN CLIPS. SAVE THEM IN `video/voice/` AS `00` THROUGH `09`.
 ANY FORMAT — `.m4a`, `.mp3`, `.wav`. VOICE MEMOS IS ENOUGH.
 

@@ -150,6 +150,8 @@ class Event:
     STOCK_DECREMENTED = "merchant.stock_decremented"
     STOCK_OVERSOLD = "merchant.stock_oversold"
     CHECKOUT_ALREADY_SETTLED = "merchant.checkout_already_settled"
+    CHECKOUT_EXPIRED = "merchant.checkout_expired"
+    RESERVATION_REFUSED = "merchant.payment_reservation_refused"
     MANDATE_WRONG_CHECKOUT = "merchant.mandate_spent_on_another_checkout"
 
     # Verifier
@@ -186,6 +188,7 @@ class Event:
     GATE_REQUESTED = "trusted_surface.gate_requested"
     GATE_APPROVED = "trusted_surface.gate_approved"
     GATE_DENIED = "trusted_surface.gate_denied"
+    GATE_PIN_REJECTED = "trusted_surface.pin_rejected"
     GATE_EXPIRED = "trusted_surface.gate_expired"
 
     # Shopping agent
@@ -254,6 +257,11 @@ class AuditLog:
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
         return [self._to_row(r) for r in self.db.query(sql, params)]
+
+    def tail(self, limit: int) -> list[AuditRow]:
+        """The newest ``limit`` rows, oldest first — so they end at the tip."""
+        raw = self.db.query("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,))
+        return [self._to_row(r) for r in reversed(raw)]
 
     def find(self, event: str, **payload_match: Any) -> list[AuditRow]:
         """Rows for ``event`` whose payload contains every given key/value pair.

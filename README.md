@@ -1,5 +1,7 @@
 # ap2-razorpay-gateway
 
+[![CI](https://github.com/PrinceTomar1/ap2-razorpay-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/PrinceTomar1/ap2-razorpay-gateway/actions/workflows/ci.yml)
+
 **An implementation of Google's Agent Payments Protocol (AP2 v0.2) for Razorpay.**
 
 Implements the AP2 **Merchant** and **Merchant Payment Processor** roles so that any
@@ -33,13 +35,12 @@ git clone https://github.com/PrinceTomar1/ap2-razorpay-gateway.git \
 No API key, no Razorpay account, no internet after `make setup`. Prints the line
 below and writes `demo/audit_chain.html` — open it, that is the whole run.
 
-> **Verified in `--fake` mode.** Every claim on this page is proved against
-> `FakeRail`, a deterministic in-memory payment rail — that is what `make demo`,
-> `make test` and the three gates below all run against. The real Razorpay path
-> (`make demo LIVE=1`) is implemented and reviewed endpoint-by-endpoint against
-> the official API, and **has now been run against the live Razorpay test sandbox**
-> — two ₹1,299.00 payments captured end to end (ids in WHAT_BROKE.md).
-> LIMITATIONS.md says so too.
+> **What is proved, and against what.** Everything on this page runs against
+> `FakeRail`, a deterministic in-memory rail. The real Razorpay client is tested
+> against a stub built from Razorpay's documented behaviour. A review after the
+> first sandbox run found it polling the wrong order
+> ([WHAT_BROKE.md](WHAT_BROKE.md#17-the-live-rail-was-watching-an-order-nobody-could-pay));
+> that is fixed, but the fix has not been re-run against the sandbox.
 
 ```
 6 attempts · 4 paid · 1 human-denied · 1 recovered · ₹0 unauthorised · 6/6 explained
@@ -50,7 +51,7 @@ Three more commands, each a gate that exits non-zero rather than a document:
 | | | Proof |
 |---|---|---|
 | `make redteam` | 21 attacks on the money path | **21/21 blocked, ₹0 unauthorised, 0 orders created** → [REDTEAM.md](REDTEAM.md) |
-| `make bench` | 500 mandates through the verifier | **0 false accepts, p99 0.67 ms, ~3,400/sec** → [BENCHMARK.md](BENCHMARK.md) |
+| `make bench` | 500 mandates through the verifier | **0 false accepts, p99 under 1 ms, ~4,000/sec** → [BENCHMARK.md](BENCHMARK.md) |
 | `make interop` | an AP2 agent that imports none of this code | **purchase completed** → [transcript](scenarios/ap2_reference/transcript.md) |
 
 **Slides:** [`slides/index.html`](slides/index.html) — nine slides walking through
@@ -61,8 +62,8 @@ the problem, the architecture, the demo and the measured result. Open it, press
 — the Trusted Surface approval page and `/audit` running for real. Free tier, so
 the first request takes ~45 seconds to wake it.
 
-If you only read one file: [WHAT_BROKE.md](WHAT_BROKE.md) — sixteen real defects
-found during development, what each would have cost, and how each was fixed.
+If you only read one file: [WHAT_BROKE.md](WHAT_BROKE.md) — twenty-five real defects
+found so far, what each would have cost, and how each was fixed.
 Then [CONFORMANCE.md](CONFORMANCE.md) — every AP2 requirement mapped to code and
 test, including the eleven that are PARTIAL or NOT IMPLEMENTED and why.
 
@@ -105,7 +106,7 @@ payments with NPCI and OpenAI. This is that missing piece, built to the spec.
 
 ```bash
 make setup     # venv + pinned deps + .env from .env.example
-make test      # 574 tests, all offline
+make test      # 594 tests, all offline
 make demo      # the six-attempt batch, zero network
 ```
 
@@ -268,6 +269,14 @@ succeeded.** Before creating any new order, the processor asks the rail about ev
 order already created under the same idempotency key. If one captured, it stops and
 returns that capture. `test_failure_2_a_timeout_that_actually_captured_is_not_charged_twice`.
 
+**Concurrency.** The verifier judges a snapshot, so two *different* mandates judged at
+the same instant can each be right and together overspend. `Ledger.reserve()` claims
+the budget, the checkout and the nonce in one `BEGIN IMMEDIATE` transaction before any
+order exists; the loser is refused without touching the rail. See `tests/test_races.py`.
+
+**Unknown is not "no".** A failure receipt is signed only after the rail confirms that
+nothing captured. If it cannot confirm, the payment is deferred and no receipt is issued.
+
 ## Repository map
 
 ```
@@ -279,13 +288,13 @@ merchant/       catalogue, carts, stock re-check, service, the 7-tool MCP server
 llm/            the only door a model gets: narration + product selection
 shopping_agent/ the agent, its MCP client, and the human gate it cannot cross
 demo/           the six-attempt batch and its measured report
-tests/          21 files, 574 tests; every failure mode asserts an outcome
+tests/          23 files, 594 tests; every failure mode asserts an outcome
                 AND the audit row that records it
 ```
 
 ## Documentation
 
-- [WHAT_BROKE.md](WHAT_BROKE.md) — **sixteen real defects found during development,
+- [WHAT_BROKE.md](WHAT_BROKE.md) — **twenty-five real defects found during development,
   what each would have cost, and how it was fixed.** Three of them were mistakes in
   my own tests.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — roles, the full request lifecycle, the trust
@@ -297,16 +306,13 @@ tests/          21 files, 574 tests; every failure mode asserts an outcome
 - [POSITION.md](POSITION.md) — where Indian agentic payments goes, and the
   merchant-side gap this fills
 - [REDTEAM.md](REDTEAM.md) · [BENCHMARK.md](BENCHMARK.md) — generated evidence
-- [STANDOUT.md](STANDOUT.md) — the six things that are unusual here
 - [SECURITY.md](SECURITY.md) — ten threats, each mitigation, and the test that
   proves it; plus what is deliberately **not** defended
-- [VERIFICATION_REPORT.md](VERIFICATION_REPORT.md) — the adversarial review pass,
-  with pasted output for every check
 - [DEMO.md](DEMO.md) — what the batch proves, and why the numbers are real
 - [LIMITATIONS.md](LIMITATIONS.md) — what this is not, stated plainly
 - [DECISIONS.md](DECISIONS.md) — every autonomous choice and its one-line rationale
 - [docs/RAZORPAY_TESTING.md](docs/RAZORPAY_TESTING.md) — the live sandbox check
-- [VIDEO_SCRIPT.md](VIDEO_SCRIPT.md), [BUILD_REPORT.md](BUILD_REPORT.md)
+- [docs/archive/](docs/archive) — build-time reports and video scripts, kept for history
 
 ## What's next
 

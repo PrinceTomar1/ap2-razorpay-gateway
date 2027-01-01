@@ -173,6 +173,9 @@ class Decision:
     payment_instrument: str | None = None
     bound_checkout_hash: str | None = None
     contents: PaymentMandateContents | None = None
+    #: The ceiling ``check_budget`` used, so the processor can re-check it
+    #: atomically when it reserves. ``None`` means the buyer set no budget.
+    budget_max: int | None = None
 
     @property
     def allowed(self) -> bool:
@@ -754,8 +757,10 @@ def verify_payment_mandate(
         if not result.passed:
             return _deny(result, checks, closed, open_mandate)
 
+    budget = open_mandate.constraint("payment.budget")
     return Decision(
         outcome=Outcome.ALLOW,
+        budget_max=budget.max if isinstance(budget, BudgetConstraint) else None,
         code=Code.OK,
         human_reason=(
             f"Approved ₹{paise_to_inr_str(closed.payment_amount or 0)} to "

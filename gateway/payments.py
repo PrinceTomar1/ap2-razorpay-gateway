@@ -19,7 +19,16 @@ charging someone.
   whether money moved, so before every new order we ask the rail about every
   order already created under this key. If any captured, we stop and return that
   capture. This is the "capture probe", and it is why a retry storm cannot become
-  a double charge.
+  a double charge. If the probe itself gets no answer we stop: "could not check"
+  is not "nothing there".
+
+**3. A failure receipt is only issued once the rail confirms nothing was charged.**
+:meth:`PaymentProcessor.finalise_failure` runs the same probe, so an attempt that
+timed out after capturing is settled as the capture it was.
+
+Different mandates can also race each other, for one budget or one checkout.
+:meth:`gateway.ledger.Ledger.reserve` decides those atomically before any order
+exists.
 
 There is no language model anywhere in this module, and no import path from here
 reaches ``llm/``. Deciding whether to release funds, and how much, is arithmetic
@@ -51,6 +60,7 @@ from gateway.razorpay_client import (
     PaymentRail,
     RailDeclined,
     RailError,
+    RailTimeout,
 )
 from gateway.verify import Decision
 
@@ -239,27 +249,23 @@ class PaymentProcessor:
         assert decision.payee is not None
         assert decision.bound_checkout_hash is not None
 
-        # --- 2. Burn the nonce on the first attempt only.
-        # Recovery re-enters this function for the same mandate; the nonce is per
-        # *mandate*, not per attempt, so burning it again would deny our own retry.
-        if record.attempts == 0:
-            self.ledger.burn_nonce(decision.nonce or "", decision.payment_mandate_id)
+        # --- 2. Reserve the budget, the checkout and the nonce, atomically.
+        # The verifier judged this mandate against a snapshot. Another mandate may
+        # have been judged against the same one. Re-entrant, so recovery's later
+        # attempts under this mandate pass straight through.
+        self.ledger.reserve(
+            payment_mandate_id=decision.payment_mandate_id,
+            open_mandate_id=decision.open_mandate_id or "",
+            checkout_hash=decision.bound_checkout_hash,
+            amount=decision.amount,
+            budget_max=decision.budget_max,
+            nonce=decision.nonce or "",
+        )
 
         # --- 3. Capture probe. Did an earlier attempt under this key succeed?
         prior = self._find_prior_capture(record.order_ids)
         if prior is not None:
-            self.audit.append(
-                ROLE_MPP,
-                Event.RECOVERY_ABORTED_PRIOR_CAPTURE,
-                {
-                    "idempotency_key": key,
-                    "order_id": prior.order_id,
-                    "payment_id": prior.id,
-                    "probed_orders": record.order_ids,
-                },
-                f"An earlier attempt on {prior.order_id} had in fact captured — stopping here "
-                "rather than charging a second time.",
-            )
+            self._audit_prior_capture(prior, key, record.order_ids)
             return self._settle_captured(
                 decision, checkout, prior, key, attempts=record.attempts, replayed=True
             )
@@ -363,7 +369,9 @@ class PaymentProcessor:
             if record.is_terminal:
                 return record
             if self.ledger.acquire_attempt_lease(key, lease_seconds=self.lease_seconds):
-                return record
+                # Re-read: a previous holder may have created orders between our
+                # read and our lease, and the capture probe must see them.
+                return self.ledger.claim(key, payment_mandate_id)
             if self._clock() >= deadline:
                 raise ConcurrentAttemptError(
                     f"another attempt on payment mandate {payment_mandate_id} has held the "
@@ -390,6 +398,11 @@ class PaymentProcessor:
         asked for money and got silence cannot tell "declined" from "lost in
         transit", and that ambiguity is exactly how double charges happen. The
         receipt is a *contract* that nothing was charged.
+
+        Which is why it asks the rail first. The last attempt may have timed out
+        *after* capturing: if so this settles that capture instead. If the rail
+        cannot say, :class:`~gateway.razorpay_client.RailTimeout` propagates and no
+        receipt is issued at all.
         """
         assert decision.payment_mandate_id is not None
         key = idempotency_key(decision.payment_mandate_id)
@@ -402,7 +415,14 @@ class PaymentProcessor:
                 replayed=True,
                 attempts=record.attempts,
             )
-        self.ledger.claim(key, decision.payment_mandate_id)
+        record = self.ledger.claim(key, decision.payment_mandate_id)
+
+        prior = self._find_prior_capture(record.order_ids)
+        if prior is not None:
+            self._audit_prior_capture(prior, key, record.order_ids)
+            return self._settle_captured(
+                decision, checkout, prior, key, attempts=record.attempts, replayed=True
+            )
 
         receipt = PaymentReceiptContents(
             receipt_id=new_id("rcpt"),
@@ -419,7 +439,9 @@ class PaymentProcessor:
             failure_reason=failure_reason,
             ts=utcnow(),
         )
-        return self._issue(receipt, key, replayed=False)
+        outcome = self._issue(receipt, key, replayed=False)
+        self.ledger.release_reservation(decision.payment_mandate_id)
+        return outcome
 
     def _settle_captured(
         self,
@@ -512,16 +534,46 @@ class PaymentProcessor:
     def _find_prior_capture(self, order_ids: list[str]) -> Payment | None:
         """Ask the rail whether any order under this key already captured.
 
-        Runs before every new order. If the rail is unreachable we return None and
-        let the attempt proceed — the rail being down is also the reason we could
-        not have charged anything through it.
+        ``None`` means the rail *confirmed* nothing was charged. If it cannot
+        confirm — it did not answer, or a payment is still in progress — this
+        raises :class:`RailTimeout`. It used to treat silence as "no capture", on
+        the reasoning that an unreachable rail could not have charged anything; but
+        the rail being down *now* says nothing about a minute ago, and a probe
+        that failed beside an order that succeeded charged the buyer twice.
         """
+        unresolved: str | None = None
         for order_id in order_ids:
             try:
                 payments = self.rail.fetch_order_payments(order_id)
             except RailError:
+                unresolved = order_id
                 continue
             for payment in payments:
                 if payment.is_captured:
                     return payment
+                if payment.is_pending:
+                    unresolved = order_id
+        if unresolved is not None:
+            raise RailTimeout(
+                f"could not confirm whether {unresolved} was paid", order_id=unresolved
+            )
         return None
+
+    def _audit_prior_capture(self, prior: Payment, key: str, probed: list[str]) -> None:
+        self.audit.append(
+            ROLE_MPP,
+            Event.RECOVERY_ABORTED_PRIOR_CAPTURE,
+            {
+                "idempotency_key": key,
+                "order_id": prior.order_id,
+                "payment_id": prior.id,
+                "probed_orders": probed,
+            },
+            f"An earlier attempt on {prior.order_id} had in fact captured — stopping here "
+            "rather than charging a second time.",
+        )
+
+    def has_open_attempt(self, payment_mandate_id: str) -> bool:
+        """Has this mandate created an order whose outcome is not yet settled?"""
+        record = self.ledger.get_idempotency(idempotency_key(payment_mandate_id))
+        return record is not None and not record.is_terminal and bool(record.order_ids)

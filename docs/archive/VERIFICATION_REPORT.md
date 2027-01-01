@@ -1,5 +1,8 @@
 # Verification report
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 An adversarial pass over the whole project, reviewing it as somebody trying to
 reject it rather than somebody hoping it passes. Every check below was run, its
 real output read, and whatever was wrong was fixed and re-run.
@@ -727,7 +730,7 @@ been correct-by-observation. That is step 2 of "What you must do".
 
 ## 6. Phase 4 — security
 
-Full threat model in [SECURITY.md](SECURITY.md): ten threats, each mitigation, and
+Full threat model in [SECURITY.md](../../SECURITY.md): ten threats, each mitigation, and
 the test that proves it. `test_security_document_links_each_threat_to_a_real_test`
 verifies every test name cited there actually exists.
 
@@ -954,7 +957,7 @@ You get a payment link per attempt. Pay **attempt 1** with UPI id
 `failure@razorpay` — recovery will log the decline, fall back, and hand you a
 second link; pay that with `success@razorpay`. Expect exactly one capture and a
 `recovery.succeeded` audit row. Full walkthrough and troubleshooting in
-[docs/RAZORPAY_TESTING.md](docs/RAZORPAY_TESTING.md).
+[docs/RAZORPAY_TESTING.md](../../docs/RAZORPAY_TESTING.md).
 
 This is the only thing in the project I could not verify myself.
 
@@ -962,7 +965,7 @@ This is the only thing in the project I could not verify myself.
 
 - Record the 5-minute walkthrough from [VIDEO_SCRIPT.md](VIDEO_SCRIPT.md) — it has
   the words, the timings, and what to show at each beat. Add the link to the
-  placeholder at the bottom of [DEMO.md](DEMO.md).
+  placeholder at the bottom of [DEMO.md](../../DEMO.md).
 - `git remote add origin … && git push -u origin main`. The tree is clean, `.env`
   is gitignored, and a full-history scan for credential-shaped strings is part of
   the test suite.

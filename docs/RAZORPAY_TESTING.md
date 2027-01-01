@@ -49,9 +49,10 @@ of the batch is about behaviour a real sandbox cannot be made to produce on dema
 For each payment the gateway will:
 
 1. `POST /v1/orders` — create an order for the exact amount in the signed cart.
-2. `POST /v1/payment_links` — create a hosted payment link for that order.
-3. Print the link and **poll** `GET /v1/orders/{id}/payments` until a terminal
-   payment appears, or `RAZORPAY_POLL_TIMEOUT_SECONDS` (default 180) elapses.
+2. `POST /v1/payment_links` — create a hosted payment link whose
+   `reference_id` is that order. Razorpay gives the link an order of its own.
+3. Print the link and **poll** the payments on the link's order until a terminal one
+   appears, or `RAZORPAY_POLL_TIMEOUT_SECONDS` (default 180) elapses.
 
 You will see something like:
 
@@ -99,7 +100,7 @@ honest thing — create a link, print it, poll. See
 
 ## 3. Webhooks (optional)
 
-**You do not need webhooks.** The payment path already polls `order.payments`, which
+**You do not need webhooks.** The payment path already polls for payments, which
 is the same source of truth Razorpay uses to *build* the webhook. Webhooks are
 faster; polling is sufficient, and it is what `LIVE=1` uses.
 
@@ -140,8 +141,8 @@ curl -s http://127.0.0.1:8000/webhooks/razorpay/health
 2. A bad or missing signature returns **400** — so Razorpay retries — and writes an
    `mpp.webhook_signature_rejected` row to the audit chain. A stream of those is
    something an operator wants to see.
-3. A verified webhook is recorded as **information**. It resolves a pending payment;
-   it can never authorise one. Authorisation happened in `gateway/verify.py`, before
+3. A verified webhook is recorded as **information**. It never settles
+   or authorises a payment. Authorisation happened in `gateway/verify.py`, before
    the order existed.
 
 You can test the rejection path without Razorpay:
@@ -199,6 +200,7 @@ you want to detect later truncation.
 | `RAZORPAY_WEBHOOK_SECRET` | *(empty)* | webhooks only; empty disables them |
 | `RAZORPAY_POLL_TIMEOUT_SECONDS` | `180` | live rail |
 | `RAZORPAY_POLL_INTERVAL_SECONDS` | `3` | live rail |
+| `TRUSTED_SURFACE_PIN` | *(empty)* | approving over HTTP; set it on any shared host |
 | `GATEWAY_PUBLIC_URL` | `http://127.0.0.1:8000` | Trusted Surface approval links |
 
 Full list with comments: [`.env.example`](../.env.example).

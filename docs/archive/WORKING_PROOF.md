@@ -1,5 +1,8 @@
 # Working proof
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 Every item in the zero-error gate, with the real output. Run on a clean tree with
 `.venv`, all caches and the database deleted first.
 

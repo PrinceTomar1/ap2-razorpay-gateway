@@ -226,4 +226,4 @@ approval page and `/audit` running for real. Free tier, so the first request
 takes ~45 seconds to wake it.
 
 **Slides:** `slides/index.html` — open it, press `F` for fullscreen, arrow keys to
-advance. Nine slides matching the beats in VIDEO_SCRIPT.md.
+advance. Nine slides matching the beats in docs/archive/VIDEO_SCRIPT.md.

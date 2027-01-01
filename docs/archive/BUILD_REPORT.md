@@ -1,5 +1,8 @@
 # Build report
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 **ap2-razorpay-gateway** — an AP2 v0.2 Merchant and Merchant Payment Processor for
 Razorpay. Built 3 September 2026. Python 3.13.5 on macOS (targets ≥3.11).
 

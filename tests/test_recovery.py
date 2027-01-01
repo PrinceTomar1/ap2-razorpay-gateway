@@ -472,4 +472,4 @@ def test_a_signer_is_not_needed_to_read_a_deferral(
     rail.timeout(reference=allow.payment_mandate_id, times=None)
     result = playbook.run(allow, checkout_contents)
     assert result.deferred
-    assert "has not been spent" in result.human_reason
+    assert "No receipt was issued" in result.human_reason
