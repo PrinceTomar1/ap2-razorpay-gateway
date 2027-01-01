@@ -1,5 +1,8 @@
 # Triage
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 Every command in the triage list, run before anything was changed.
 
 **Finding: nothing is broken.** All seven commands succeed. The one real defect is

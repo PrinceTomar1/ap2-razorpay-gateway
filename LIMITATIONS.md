@@ -7,15 +7,10 @@ harder to trust about the parts it gets right.
 
 ## Verified in fake mode only
 
-`make demo LIVE=1` has now been run against the real Razorpay test sandbox and
-two payments captured (see WHAT_BROKE.md for ids). What remains correct-by-review
-(VERIFICATION_REPORT.md §5, endpoint by endpoint against the official API and the
-SDK's own resolved URLs) and not correct-by-observation. Everything else in this
-repository is proved against `FakeRail`.
-
-Nothing was cut to reach a green build: the suite was already green, and the only
-defect found in the final pass was the report line printing `Rs 0` where the
-specification says `₹0`.
+Everything here is proved against `FakeRail`. `RazorpayRail` is tested against a stub
+that follows Razorpay's documentation. An earlier version was run against the sandbox,
+but it polled the wrong order (WHAT_BROKE.md, defect 17), and the corrected version has
+not been re-run against the sandbox.
 
 ## Protocol
 
@@ -137,7 +132,7 @@ No live path exists, deliberately.
 
 **There is no Razorpay API that completes a payment on a customer's behalf.** A
 payment is made by a human on Razorpay's hosted page. So the live implementation
-creates a payment link, prints it, and polls `order.payments` until a terminal
+creates a payment link, prints it, and polls the link's own order until a terminal
 payment appears or a deadline passes. You pay it with `success@razorpay` or
 `failure@razorpay`.
 
@@ -157,12 +152,20 @@ differently, the link still works — it just offers more methods than intended.
 
 Signature verification is implemented and tested (HMAC-SHA256 over the raw body,
 constant-time compare, rejection written to the audit chain). But with no public URL
-you do not need webhooks: the payment path already polls `order.payments`, which is
+you do not need webhooks: the payment path already polls for payments, which is
 the same source of truth Razorpay uses to *build* the webhook. Webhooks are faster;
 polling is sufficient. See `docs/RAZORPAY_TESTING.md`.
 
-Webhooks are also only *information*. A verified webhook resolves a pending payment;
-it can never authorise one.
+Webhooks are also only *information*. A verified webhook is written to the
+audit chain; it never settles or authorises a payment.
+
+### A very late capture needs manual reconciliation
+
+If a payment captures after the rail said there was none and a failure receipt was
+issued, or after a deferred mandate has expired, nothing settles it automatically. The
+webhook appears in the audit chain, and a person has to act on it. A production system
+would run a reconciliation job. A deferred payment also keeps its budget and checkout
+reserved until it resolves, which is the safe direction but not a friendly one.
 
 ### No real UPI Reserve Pay
 
@@ -221,9 +224,10 @@ deterministic catalogue keeps the demo reproducible.
 ### No authentication, authorisation, or rate limiting on the HTTP service
 
 `make serve` exposes the Trusted Surface page and the webhook receiver with no login.
-The webhook route is protected by signature verification; the approval page is not
-protected at all. In production the approval page is behind the buyer's own
-authenticated session, and the `hold_id` is not a capability.
+The webhook route is protected by signature verification. The approval page needs
+`TRUSTED_SURFACE_PIN` when one is set; **with none set, anyone who knows the URL can
+approve, and the agent knows the URL.** One shared PIN is a stand-in for what production
+needs: the buyer's own authenticated session.
 
 ### The keystore is a file, not a KMS
 
@@ -272,7 +276,7 @@ The agent is handed a narrowed object with one read-only method. Python cannot m
 that a hard boundary — a determined caller can walk `__self__` off a bound method.
 The *hard* boundaries are elsewhere and are tested: the MCP surface has no approval
 tool, the agent's key is a shopping-agent key and cannot sign an open mandate, and
-`decide()` is reachable over HTTP only by a form POST. `GateView` makes the intent
+the HTTP form needs the buyer's PIN when one is configured. `GateView` makes the intent
 legible in the type signature so that crossing it has to be deliberate.
 
 ---

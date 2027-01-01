@@ -1,5 +1,8 @@
 # Video script — 5:00
 
+> Historical: written during the September 2026 build and not updated since. Current
+> behaviour is described in the [README](../../README.md).
+
 Read aloud over a screen recording. Stop at 4:45. Times are cumulative.
 
 **Before you start:** open three things — this repo in an editor, a terminal in the

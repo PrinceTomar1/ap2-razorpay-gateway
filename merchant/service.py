@@ -38,7 +38,7 @@ from ap2_min.models import (
 from ap2_min.roles import ROLE_MERCHANT, ROLE_USER
 from ap2_min.vct import VCT_CHECKOUT_CLOSED
 from gateway.audit import AuditLog, Event
-from gateway.ledger import Ledger
+from gateway.ledger import Ledger, ReservationRefused
 from gateway.mandates import (
     KeyRing,
     MandateError,
@@ -52,9 +52,22 @@ from gateway.mandates import (
 from gateway.policy import Policy
 from gateway.recovery import RecoveryPlaybook
 from gateway.trusted_surface import TrustedSurface
-from gateway.verify import Outcome, verify_payment_mandate
+from gateway.verify import Code, Outcome, verify_payment_mandate
 from llm.reason import ReasonWriter, template_only
-from merchant.checkout import Catalog, CatalogError, CheckoutStore, ProductNotFound
+from merchant.checkout import (
+    Catalog,
+    CatalogError,
+    CheckoutRecord,
+    CheckoutStore,
+    ProductNotFound,
+)
+
+#: What the agent is told when its mandate was valid but lost a race.
+_RESERVATION_CODES = {
+    "budget": Code.BUDGET_EXCEEDED,
+    "checkout": "checkout.payment_in_progress",
+    "nonce": Code.REPLAYED_NONCE,
+}
 
 
 class MerchantService:
@@ -297,6 +310,10 @@ class MerchantService:
             self.reasons.reason(Event.CHECKOUT_MANDATE_RECEIVED, received),
         )
 
+        expired = self._expired(record)
+        if expired is not None:
+            return expired
+
         unresolved = self._checkout_gap(mandate, cart, record.checkout_jws or "")
         if unresolved is not None:
             code, reason = unresolved
@@ -378,6 +395,33 @@ class MerchantService:
             "checkout_receipt_jws": receipt_jws,
             "status": "confirmed",
         }
+
+    def _expired(self, record: CheckoutRecord) -> dict[str, Any] | None:
+        """An error body if the merchant's signed price guarantee has lapsed.
+
+        The guarantee is signed for ``checkout_ttl_seconds``. Without this check
+        the expiry was printed on the token and never enforced.
+        """
+        try:
+            load_checkout_mandate(
+                record.checkout_jws or "", self.keyring, expected_role=ROLE_MERCHANT
+            )
+        except MandateError as exc:
+            payload = {"checkout_id": record.checkout_id, "code": exc.code, "reason": exc.message}
+            self.audit.append(
+                ROLE_MERCHANT,
+                Event.CHECKOUT_EXPIRED,
+                payload,
+                f"Checkout {record.checkout_id} is past its signed price guarantee, so it "
+                "was refused. Nothing was charged.",
+            )
+            return {
+                "error": "checkout.expired",
+                "message": "The signed price guarantee has lapsed. Create a new checkout.",
+                "checkout_id": record.checkout_id,
+                "charged": False,
+            }
+        return None
 
     def _checkout_gap(
         self, mandate: CheckoutMandateContents, cart: Cart, merchant_checkout_jws: str
@@ -574,8 +618,17 @@ class MerchantService:
                 "charged": False,
             }
 
-        # --- 3. Stock, before the verifier ---------------------------------
-        available, stock_reason = self.store.recheck(cart)
+        # --- 3. Expiry and stock, before the verifier ----------------------
+        # Skipped when an earlier attempt under this mandate is unresolved. That
+        # attempt may already have captured, so "sold out, not charged" would be a
+        # guess. The playbook re-checks stock itself and probes the rail before it
+        # reports any failure.
+        resuming = self.processor.has_open_attempt(presented.mandate_id)
+        if not resuming:
+            expired = self._expired(record)
+            if expired is not None:
+                return expired
+        available, stock_reason = (True, "") if resuming else self.store.recheck(cart)
         if not available:
             stock_payload: dict[str, Any] = {
                 "checkout_id": checkout_id,
@@ -662,9 +715,32 @@ class MerchantService:
 
         # --- 6. Pay, with bounded recovery ---------------------------------
         checkout_contents = closed_checkout_mandate(cart=cart)
-        result = self.playbook.run(
-            decision, checkout_contents, stock_check=lambda: self.store.recheck(cart)
-        )
+        try:
+            result = self.playbook.run(
+                decision, checkout_contents, stock_check=lambda: self.store.recheck(cart)
+            )
+        except ReservationRefused as exc:
+            # The verifier said ALLOW against a snapshot, and another payment got
+            # there first. Refused before an order was created.
+            code = _RESERVATION_CODES[exc.kind]
+            self.audit.append(
+                ROLE_MERCHANT,
+                Event.RESERVATION_REFUSED,
+                {
+                    "checkout_id": checkout_id,
+                    "payment_mandate_id": presented.mandate_id,
+                    "code": code,
+                    "charged": False,
+                },
+                f"{exc.message} Refused before reaching the rail.",
+            )
+            return {
+                "error": "denied",
+                "code": code,
+                "human_reason": exc.message,
+                "checkout_id": checkout_id,
+                "charged": False,
+            }
 
         if result.deferred:
             return {

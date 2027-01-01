@@ -76,6 +76,13 @@ ignore_missing_imports = false
 module = ["razorpay", "razorpay.*"]
 ignore_missing_imports = true
 
+# rpds (pulled in by fastmcp via jsonschema) ships stubs in Python 3.12 syntax, which
+# mypy refuses to parse while checking against our 3.11 floor. We never import it.
+[[tool.mypy.overrides]]
+module = ["rpds", "rpds.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

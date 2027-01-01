@@ -318,7 +318,7 @@ button:focus-visible{outline:2px solid var(--verified);outline-offset:3px;border
     <h2 style="margin-bottom:1.9rem">Every number derived, none written.</h2>
     <div class="report">6 attempts · 4 paid · 1 human-denied · 1 recovered · ₹0 unauthorised · 6/6 explained</div>
     <div class="cols" style="margin-top:1.9rem">
-      <div class="tile"><div class="k">Tests</div><div class="v">570</div></div>
+      <div class="tile"><div class="k">Tests</div><div class="v">594</div></div>
       <div class="tile"><div class="k">Red-team attacks blocked</div><div class="v">21 / 21</div></div>
       <div class="tile"><div class="k">False accepts in 500</div><div class="v ok" style="color:var(--verified)">0</div></div>
       <div class="tile"><div class="k">Verifier p99</div><div class="v">0.34 ms</div></div>
@@ -333,9 +333,9 @@ button:focus-visible{outline:2px solid var(--verified);outline-offset:3px;border
     <p class="eyebrow">Honest limits · what’s next</p>
     <h2>What this is, and what it isn’t.</h2>
     <ul>
-      <li><span class="m">verified</span><span>570 tests, deterministic demo, fresh clone runs offline, third-party AP2 agent completes a purchase over MCP</span></li>
+      <li><span class="m">verified</span><span>594 tests, deterministic demo, fresh clone runs offline, third-party AP2 agent completes a purchase over MCP</span></li>
       <li><span class="m">razorpay</span><span>Official SDK — Orders, Order Payments, Payment Links, webhook HMAC verification. Test mode only; a live key is refused in code.</span></li>
-      <li><span class="m">not proved</span><span><code>make demo LIVE=1</code> has never run against a real sandbox. Correct by review, not by observation — and the README says so.</span></li>
+      <li><span class="m">not proved</span><span><code>make demo LIVE=1</code> needs re-running: the live rail was corrected after its first sandbox run. Tested against a stub, not re-observed — and the README says so.</span></li>
       <li><span class="m">next</span><span>SD-JWT selective disclosure · UPI Reserve Pay when the pilot opens · multi-merchant routing · an external anchor for the audit chain</span></li>
     </ul>
     <div class="rule"></div>

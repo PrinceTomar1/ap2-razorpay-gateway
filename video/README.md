@@ -25,7 +25,7 @@ Each slide is held for exactly as long as its own audio, so re-recording one cli
 changes that slide's timing and nothing else.
 
 - `narration.py` — the script, one entry per slide. The words a person reads aloud
-  (`../SPEAKING_SCRIPT.md`) are generated from this, so the two cannot drift.
+  (`../docs/archive/SPEAKING_SCRIPT.md`) are generated from this, so the two cannot drift.
 - `voice/00.mp3` … `09.mp3` — the recordings.
 - `slides/00.png` … `09.png` — frames from `../slides/index.html?clean`, captured
   with headless Chrome at 1920×1080. `?clean` hides the deck's nav chrome.

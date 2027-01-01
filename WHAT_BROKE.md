@@ -1,17 +1,17 @@
 # What broke, and how it was fixed
 
 The buildathon asks what broke during development and how it was resolved. This
-is that, honestly: **sixteen real defects**, what each would have cost, and how it
+is that, honestly: **twenty-five real defects**, what each would have cost, and how it
 was found.
 
 The pattern worth naming up front: **the tests were green for every one of them.**
 A suite tells you the code does what you wrote it to do. It cannot tell you what
-you failed to imagine. Eleven of these were found by *running the system in a shape
+you failed to imagine. Eleven of the first sixteen were found by *running the system in a shape
 nobody had tried* — restarting it, hammering it with threads, handing it a second
 valid mandate — not by reading it and not by adding assertions to paths that
 already passed.
 
-Three of the sixteen are mistakes in my own tests. They are here because a
+Three of the first sixteen are mistakes in my own tests. They are here because a
 write-up that only reports the code's failures and not the author's is not an
 honest one.
 
@@ -270,6 +270,65 @@ amended out.
 
 ---
 
+## Found in the January 2027 review
+
+Nine more, every one with the full suite green. Each was reproduced before it was
+fixed, and each has a regression test in `tests/test_races.py`,
+`tests/test_razorpay_rail.py` or `tests/test_security.py`.
+
+### 17. The live rail was watching an order nobody could pay
+
+The gateway created an order, created a payment link with `reference_id` set to that
+order, and polled *the order's* payments. But a Razorpay payment link has an order of
+its own, and no create parameter attaches it to an existing one. The link could be paid
+and our order would stay empty: a timeout, then a second link. **Fixed** by following
+`reference_id` to the link and reading the payments on the link's order. `FakeRail` could
+not catch this, because it has no links to confuse.
+
+### 18. A declined or abandoned link stayed payable
+
+Recovery issued link two while link one was still live, so a buyer could pay both.
+**Fixed:** a link is cancelled before the next exists. If Razorpay refuses to cancel,
+the outcome is treated as unknown.
+
+### 19. Different mandates could race past one budget, or one checkout
+
+Five concurrent ₹1,299 mandates against ₹5,000 captured ₹6,495. Three mandates for one
+checkout charged it three times. Defect 1's guard was check-then-act. **Fixed** with an
+atomic reservation of budget, checkout and nonce before any order is created.
+
+### 20. A captured payment could get a signed "failed" receipt
+
+The capture probe ran before each *new* attempt, so the last attempt was never probed.
+If it timed out after capturing, the buyer was charged and handed a signed statement
+that they were not. **Fixed:** no failure receipt without a probe.
+
+### 21. An unanswered probe counted as "no capture"
+
+So a retry charged again: ₹2,598 for a ₹1,299 basket. **Fixed:** an unanswered probe
+defers the payment.
+
+### 22. The circuit breaker never re-opened
+
+After its reset window it went half-open and stayed there, however many probes failed.
+
+### 23. The attempt lease was shorter than the live poll
+
+120 seconds against 180, so a second attempt could begin while the first still waited.
+
+### 24. The agent could approve its own request over HTTP
+
+It is given the approval URL, and the URL was all the form needed. The test named
+"the agent cannot approve" only checked that *other* URLs returned 404. **Fixed** with
+`TRUSTED_SURFACE_PIN`, which the buyer has and the agent does not. Simultaneous
+approvals could also mint several mandates; approval is now serialised.
+
+### 25. The signed price guarantee never expired
+
+Checkouts were signed for fifteen minutes and nothing checked. Now enforced.
+
+---
+
 ## What this changed about how the project is built
 
 Three habits came out of the above, and they are visible in the code:
@@ -293,21 +352,14 @@ did not contain.
 
 ## What is still not proved
 
-**Verified against the live Razorpay test sandbox on 5 September 2026.**
-Order created, payment link issued, paid, and captured end to end through the
-official `razorpay==2.0.1` SDK:
+**The corrected live rail.** The 5 September 2026 sandbox run recorded these payments:
 
 ```
 pay_TYNaItwzj64Pm8   ₹1,299.00   captured   order_TYNZxwDdPi5ikF
 pay_TYNYpCUmLfbDb3   ₹1,299.00   captured   order_TYNXKhFnwhv1rt
-order_TYNZxwDdPi5ikF ₹1,299.00   paid       attempts=1  amount_paid=₹1,299.00
 ```
 
-An earlier run with no one paying the links exercised the recovery ladder against
-the same live rail: `rail.timeout` detected, UPI→payment_link fallback, circuit
-breaker opened, mandate deferred unspent, ₹0 unauthorised, chain intact.
-
-Everything else — 570 tests, 21 red-team attacks blocked, 0 false accepts in 500
-mandates, a deterministic demo, a third-party AP2 agent completing a purchase — is
-proved against `FakeRail`, the deterministic test double behind the same
-`PaymentRail` protocol the real Razorpay client implements.
+They show that links created by this code can be paid. Given defect 17, they do not show
+that the gateway recognised those payments, and the corrected code has not been re-run
+against the sandbox. Everything else is proved against `FakeRail`, and the Razorpay client
+against a stub of its documented API.

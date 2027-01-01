@@ -17,6 +17,7 @@ by where the key came from.
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -38,7 +39,7 @@ from gateway.db import MEMORY, Database
 from gateway.keystore import Keystore
 from gateway.ledger import Ledger
 from gateway.mandates import KeyRing, Signer, generate_keypair, utcnow
-from gateway.payments import PaymentProcessor
+from gateway.payments import ATTEMPT_LEASE_SECONDS, PaymentProcessor
 from gateway.policy import Policy, load_policy
 from gateway.razorpay_client import PaymentRail, build_rail
 from gateway.recovery import CircuitBreaker, RecoveryPlaybook
@@ -202,7 +203,17 @@ def build_gateway(
     store = CheckoutStore(catalog)
 
     payment_rail = rail if rail is not None else build_rail(rail_kind)
-    processor = PaymentProcessor(rail=payment_rail, ledger=ledger, audit=audit, signer=mpp)
+    # The lease must outlast the slowest attempt. The live rail waits up to
+    # RAZORPAY_POLL_TIMEOUT_SECONDS for a human to pay, and a lease that lapsed
+    # mid-wait would let a second attempt start beside the first.
+    poll_timeout = float(getattr(payment_rail, "poll_timeout_seconds", 0.0))
+    processor = PaymentProcessor(
+        rail=payment_rail,
+        ledger=ledger,
+        audit=audit,
+        signer=mpp,
+        lease_seconds=max(ATTEMPT_LEASE_SECONDS, poll_timeout + 60.0),
+    )
     breaker = CircuitBreaker(policy.circuit_breaker)
     playbook = RecoveryPlaybook(
         processor=processor,
@@ -219,6 +230,7 @@ def build_gateway(
         user_signer=user,
         audit=audit,
         public_url=public_url or os.environ.get("GATEWAY_PUBLIC_URL") or "http://127.0.0.1:8000",
+        pin=os.environ.get("TRUSTED_SURFACE_PIN", ""),
     )
 
     client = _resolve_llm(llm, use_llm)
@@ -303,5 +315,8 @@ def _resolve_llm(llm: LLMClient | None, use_llm: bool | None) -> LLMClient | Non
     try:
         return build_llm()
     except (LLMUnavailable, ValueError) as exc:
-        print(f"  note: language model unavailable ({exc}); using deterministic templates.")
+        print(
+            f"  note: language model unavailable ({exc}); using deterministic templates.",
+            file=sys.stderr,
+        )
         return None

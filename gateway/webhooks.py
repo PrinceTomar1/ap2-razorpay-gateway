@@ -13,12 +13,13 @@ webhook secret. So:
   that would compute a signature over a different byte string than Razorpay
   signed, and would either always fail or — worse, if it happened to match —
   create a parser-differential hole.
-* A verified webhook is still only *information*. It resolves a pending payment;
-  it can never authorise one. Authorisation happens in gateway/verify.py, before
+* A verified webhook is still only *information*. It is written to the audit chain
+  and nothing else: it does not settle a payment, and can never authorise one.
+  Settlement comes from asking the rail directly. Authorisation happens in gateway/verify.py, before
   the order exists.
 
 **When you have no public URL** (the common case on a laptop), you do not need
-webhooks at all. The recovery path already polls ``order.payments`` — see
+webhooks at all. The live rail already polls for payments — see
 :meth:`gateway.razorpay_client.RazorpayRail.complete_test_payment` — and that is
 the same source of truth Razorpay uses to build the webhook. Webhooks are faster;
 polling is sufficient. docs/RAZORPAY_TESTING.md covers both, including the ngrok
@@ -38,7 +39,7 @@ from fastapi.responses import JSONResponse
 from ap2_min.roles import ROLE_MPP
 from gateway.audit import AuditLog, Event
 
-#: Events we act on. Anything else is recorded and ignored — a webhook endpoint
+#: Events we recognise. Anything else is recorded as unhandled — a webhook endpoint
 #: that tries to handle every event Razorpay might ever add is an endpoint that
 #: will one day do something surprising.
 HANDLED_EVENTS = frozenset(
@@ -61,7 +62,7 @@ def verify_webhook_signature(raw_body: bytes, signature: str, secret: str) -> bo
 
 
 class WebhookReceiver:
-    """Resolves pending payments from verified Razorpay callbacks.
+    """Records verified Razorpay callbacks in the audit chain, once each.
 
     Replay protection
     -----------------
@@ -117,8 +118,10 @@ class WebhookReceiver:
 
         try:
             body = json.loads(raw_body)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
             raise HTTPException(status_code=400, detail="webhook body is not JSON") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="webhook body is not a JSON object")
 
         event = str(body.get("event", "unknown"))
 
@@ -155,7 +158,7 @@ class WebhookReceiver:
             payload,
             (
                 f"Razorpay reported {event} for order {payload['order_id']}. "
-                "Recorded as information — a webhook resolves a payment, it never authorises one."
+                "Recorded as information — a webhook never authorises or settles a payment."
             ),
         )
         return {

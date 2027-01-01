@@ -88,6 +88,10 @@ The one that actually costs money.
 | Simultaneous submits | DB-backed attempt lease inside `BEGIN IMMEDIATE` — the stored receipt cannot help at t=0 | `test_concurrent_presentations_charge_once` |
 | Retry after a decline | New order, same key, capture probe first | `test_a_retry_after_a_decline_creates_a_new_order_but_charges_once` |
 | **Timeout that actually captured** | Capture probe over every order ever created under the key, before creating another | `test_a_timeout_that_actually_captured_never_double_charges` |
+| Different mandates racing for one budget | Atomic reservation before any order exists | `test_concurrent_mandates_cannot_overspend_the_budget` |
+| Different mandates racing for one checkout | Same reservation, unique per checkout | `test_concurrent_mandates_for_one_checkout_charge_once` |
+| Timeout that captured on the **last** attempt | No failure receipt without a probe | `test_a_capture_hidden_by_the_final_timeout_is_not_receipted_as_failed` |
+| The probe itself gets no answer | Defer; never read silence as "not charged" | `test_a_probe_that_cannot_answer_defers_instead_of_charging_again` |
 | Idempotency-key collision across mandates | Full sha-256, never truncated; mandate ids are 64 bits of random | `test_two_different_mandates_cannot_share_a_key`, `test_mandate_ids_are_not_guessable_or_sequential` |
 | Two terminal receipts for one key | `DoubleFinalisationError` — loud, not smoothed over | `test_finalising_a_settled_key_twice_is_loud` |
 
@@ -145,8 +149,11 @@ Three independent barriers, all tested:
    of them approves anything — `test_there_is_no_tool_that_grants_authority`.
 2. **No key.** The agent holds a `shopping_agent` key. Only a `user` key can sign
    an open mandate, and only the Trusted Surface holds one.
-3. **No route.** `decide()` is reachable over HTTP only by a form POST. There is
-   no JSON approval endpoint — `test_the_agent_cannot_approve_a_hold_over_http`.
+3. **No PIN.** The agent is given the approval URL, so the URL must not be enough.
+   With `TRUSTED_SURFACE_PIN` set the form also needs the buyer's PIN, and five wrong
+   guesses close the request —
+   `test_knowing_the_approval_url_is_not_enough_to_approve`,
+   `test_guessing_the_pin_closes_the_request`. **With no PIN set this barrier is absent.**
 
 The `GateView` handed to the agent exposes one read-only method. Python cannot
 make that a hard capability boundary and [LIMITATIONS.md](LIMITATIONS.md) says so;
@@ -214,8 +221,8 @@ be silenced by adding a real key to it.
 
 Stated so nobody mistakes absence for coverage.
 
-- **No authentication on the HTTP surface.** The approval page is reachable by
-  anyone who knows a `hold_id`. In production it belongs behind the buyer's
+- **No user authentication on the HTTP surface.** One optional shared PIN guards
+  approval; viewing needs only the `hold_id`. In production it belongs behind the buyer's
   authenticated session, and the `hold_id` must not be a capability.
 - **No rate limiting** anywhere.
 - **No CSRF token** on the approval form. With no session there is nothing to

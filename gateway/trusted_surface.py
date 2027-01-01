@@ -39,7 +39,9 @@ half-approved state.
 
 from __future__ import annotations
 
+import hmac
 import html
+import threading
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal
@@ -62,6 +64,14 @@ HOLD_TTL_SECONDS = 900
 #: only to carry this one payment from the approval click to the payment rail.
 ONE_TIME_MANDATE_TTL_SECONDS = 600
 
+#: Wrong PINs tolerated before a hold is closed. Enough for a typo, useless to guess with.
+MAX_PIN_ATTEMPTS = 5
+
+
+class WrongPin(Exception):
+    """The decision did not carry the buyer's PIN."""
+
+
 GateStatus = Literal["pending", "approved", "denied", "expired"]
 
 
@@ -82,6 +92,7 @@ class HeldRequest:
     checkout_mandate_jws: str | None = None
     payment_mandate_jws: str | None = None
     payment_mandate_id: str | None = None
+    failed_pins: int = 0
 
     def is_expired(self, *, now_iso: str | None = None) -> bool:
         from datetime import datetime
@@ -122,11 +133,19 @@ class TrustedSurface:
         user_signer: Signer,
         audit: AuditLog,
         public_url: str = "http://127.0.0.1:8000",
+        pin: str = "",
     ) -> None:
         self.user_signer = user_signer
         self.audit = audit
         self.public_url = public_url.rstrip("/")
         self._holds: dict[str, HeldRequest] = {}
+        #: The agent is handed the approval URL, so the URL alone must not be enough
+        #: to approve. The PIN is the thing the buyer knows and the agent does not.
+        #: Empty disables it, which is for local demos only.
+        self._pin = pin
+        #: FastAPI runs these routes in a thread pool: without this a double-click
+        #: reads "pending" twice and mints two mandates.
+        self._lock = threading.RLock()
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -190,7 +209,36 @@ class TrustedSurface:
 
     # -- the decision -------------------------------------------------------
 
+    def decide_with_pin(self, hold_id: str, *, approve: bool, pin: str) -> HeldRequest:
+        """:meth:`decide`, for callers we cannot vouch for — that is, over HTTP."""
+        with self._lock:
+            request = self.get(hold_id)
+            if (
+                self._pin
+                and request.status == "pending"
+                and not hmac.compare_digest(pin.encode(), self._pin.encode())
+            ):
+                request.failed_pins += 1
+                locked = request.failed_pins >= MAX_PIN_ATTEMPTS
+                if locked:
+                    request.status = "denied"
+                    request.decided_ts = utcnow().isoformat()
+                self.audit.append(
+                    ROLE_TRUSTED_SURFACE,
+                    Event.GATE_PIN_REJECTED,
+                    {"hold_id": hold_id, "attempt": request.failed_pins, "closed": locked},
+                    "Somebody tried to answer an approval request without the buyer's PIN. "
+                    + ("The request is now closed." if locked else "Nothing was approved."),
+                )
+                raise WrongPin
+            return self.decide(hold_id, approve=approve)
+
     def decide(self, hold_id: str, *, approve: bool) -> HeldRequest:
+        """Record the human's answer. Serialised, so one hold mints one mandate."""
+        with self._lock:
+            return self._decide(hold_id, approve=approve)
+
+    def _decide(self, hold_id: str, *, approve: bool) -> HeldRequest:
         """Record the human's answer, and on approval mint the one-time mandates.
 
         This method is the whole security boundary of the gate: it is the only
@@ -319,8 +367,15 @@ class TrustedSurface:
             actions = ""
         else:
             banner = ""
+            pin_field = (
+                """
+      <p><label>Your PIN <input name="pin" type="password" inputmode="numeric"
+         autocomplete="off" required></label></p>"""
+                if self._pin
+                else ""
+            )
             actions = f"""
-    <form method="post" action="/trusted-surface/{html.escape(request.hold_id)}/decision">
+    <form method="post" action="/trusted-surface/{html.escape(request.hold_id)}/decision">{pin_field}
       <button class="approve" name="decision" value="approve" type="submit">
         Approve ₹{amount} once
       </button>
@@ -392,8 +447,9 @@ class TrustedSurface:
 def build_router(surface: TrustedSurface) -> APIRouter:
     """FastAPI routes for the approval page.
 
-    Two HTML routes for the human and one JSON route the agent polls. The agent
-    can *read* the outcome; it can never write one.
+    Two HTML routes for the human and one JSON route the agent polls. HTTP cannot
+    tell a person from an agent, and the agent knows the URL — so what keeps it
+    from answering its own request is the buyer's PIN (``TRUSTED_SURFACE_PIN``).
     """
     router = APIRouter(prefix="/trusted-surface", tags=["trusted-surface"])
 
@@ -406,13 +462,17 @@ def build_router(surface: TrustedSurface) -> APIRouter:
         return HTMLResponse(surface.render(request))
 
     @router.post("/{hold_id}/decision", response_class=HTMLResponse)
-    def decide(hold_id: str, decision: str = Form(...)) -> HTMLResponse:
+    def decide(
+        hold_id: str, decision: str = Form(...), pin: str = Form(default="")
+    ) -> HTMLResponse:
         if decision not in {"approve", "deny"}:
             raise HTTPException(status_code=400, detail="decision must be 'approve' or 'deny'")
         try:
-            request = surface.decide(hold_id, approve=decision == "approve")
+            request = surface.decide_with_pin(hold_id, approve=decision == "approve", pin=pin)
         except KeyError:
             raise HTTPException(status_code=404, detail="no such approval request") from None
+        except WrongPin:
+            raise HTTPException(status_code=403, detail="wrong PIN") from None
         return HTMLResponse(surface.render(request))
 
     @router.get("/{hold_id}/status")

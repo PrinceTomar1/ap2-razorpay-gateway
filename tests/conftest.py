@@ -37,6 +37,7 @@ _SECRET_ENV_VARS = (
     "RAZORPAY_KEY_SECRET",
     "RAZORPAY_WEBHOOK_SECRET",
     "ANTHROPIC_API_KEY",
+    "TRUSTED_SURFACE_PIN",
 )
 
 #: Configuration pinned to safe, explicit values. Setting rather than deleting is

@@ -26,14 +26,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 DOCS = [
     "README.md",
-    "VERIFICATION_REPORT.md",
+    "docs/archive/VERIFICATION_REPORT.md",
     "ARCHITECTURE.md",
     "LIMITATIONS.md",
     "DEMO.md",
     "DECISIONS.md",
     "SECURITY.md",
-    "VIDEO_SCRIPT.md",
-    "BUILD_REPORT.md",
+    "docs/archive/VIDEO_SCRIPT.md",
+    "docs/archive/BUILD_REPORT.md",
     "docs/RAZORPAY_TESTING.md",
 ]
 
@@ -80,7 +80,9 @@ def test_every_internal_link_resolves() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["README.md", "DEMO.md", "VIDEO_SCRIPT.md", "BUILD_REPORT.md"])
+@pytest.mark.parametrize(
+    "name", ["README.md", "DEMO.md", "docs/archive/VIDEO_SCRIPT.md", "docs/archive/BUILD_REPORT.md"]
+)
 def test_the_report_line_is_quoted_identically_everywhere(name: str) -> None:
     """One character of drift and the video reads out something the demo did not print."""
     assert EXPECTED_LINE in _read(name), f"{name} does not carry the exact report line"
@@ -246,14 +248,13 @@ def test_the_env_example_documents_every_variable_with_a_comment() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_docs_do_not_claim_a_live_razorpay_run_happened() -> None:
-    """Nobody has watched a real order appear in a real dashboard. Say so."""
-    build_report = _read("BUILD_REPORT.md")
-    assert "LIVE=1" in build_report
-    assert any(
-        phrase in build_report
-        for phrase in ("not been", "could not", "have not", "untested", "Untested")
-    ), "BUILD_REPORT must be explicit that the live path is unverified by the author"
+def test_the_docs_say_the_corrected_live_rail_has_not_been_rerun() -> None:
+    """The live rail's polling was wrong and is now fixed against a stub. Say so.
+
+    Delete this once `make demo LIVE=1` has captured on the corrected code.
+    """
+    for name in ("README.md", "LIMITATIONS.md"):
+        assert "not been re-run against the sandbox" in " ".join(_read(name).split()), name
 
 
 def test_the_failure_mode_table_covers_every_documented_mode() -> None:

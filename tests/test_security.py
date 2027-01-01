@@ -439,8 +439,64 @@ def test_the_jws_detector_is_precise() -> None:
 # ===========================================================================
 
 
-def test_the_agent_cannot_approve_a_hold_over_http(wired: Gateway) -> None:
-    """The only way to approve is a form POST; there is no agent-reachable API."""
+def _http_hold(wired: Gateway) -> str:
+    cart = wired.merchant.assemble_cart([{"sku": "SF-RUN-004", "qty": 1}])["cart"]
+    checkout = wired.merchant.create_checkout(cart["cart_id"])
+    held = wired.merchant.complete_checkout(checkout["checkout_id"], wired.open_checkout_jws)
+    return str(held["hold_id"])
+
+
+def test_knowing_the_approval_url_is_not_enough_to_approve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent is *given* the URL. Only the buyer has the PIN."""
+    from gateway.bootstrap import build_gateway
+
+    monkeypatch.setenv("TRUSTED_SURFACE_PIN", "4821")
+    gateway = build_gateway(db_path=":memory:", use_llm=False)
+    client = TestClient(create_app(gateway))
+    url = f"/trusted-surface/{_http_hold(gateway)}"
+
+    assert 'name="pin"' in client.get(url).text
+    for form in ({"decision": "approve"}, {"decision": "approve", "pin": "0000"}):
+        assert client.post(f"{url}/decision", data=form).status_code == 403
+    assert client.get(f"{url}/status").json()["status"] == "pending"
+
+    right = client.post(f"{url}/decision", data={"decision": "approve", "pin": "4821"})
+    assert right.status_code == 200
+    assert client.get(f"{url}/status").json()["status"] == "approved"
+    gateway.close()
+
+
+def test_guessing_the_pin_closes_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.bootstrap import build_gateway
+
+    monkeypatch.setenv("TRUSTED_SURFACE_PIN", "4821")
+    gateway = build_gateway(db_path=":memory:", use_llm=False)
+    client = TestClient(create_app(gateway))
+    url = f"/trusted-surface/{_http_hold(gateway)}"
+    for guess in range(5):
+        client.post(f"{url}/decision", data={"decision": "approve", "pin": str(guess)})
+
+    client.post(f"{url}/decision", data={"decision": "approve", "pin": "4821"})
+    body = client.get(f"{url}/status").json()
+    assert body["status"] == "denied"
+    assert body["payment_mandate_jws"] is None
+    gateway.close()
+
+
+def test_the_audit_endpoint_returns_the_newest_rows(wired: Gateway) -> None:
+    for i in range(5):
+        wired.audit.append("agent", "test", {"i": i})
+    client = TestClient(create_app(wired))
+    body = client.get("/audit?limit=2").json()
+    assert [r["payload"]["i"] for r in body["rows"]] == [3, 4]
+    assert body["rows"][-1]["hash"] == body["tip_hash"]
+    assert client.get("/audit?limit=-1").status_code == 422
+
+
+def test_there_is_no_json_approval_endpoint(wired: Gateway) -> None:
+    """Approval is a form POST only. What guards that POST is the PIN, above."""
     client = TestClient(create_app(wired))
     cart = wired.merchant.assemble_cart([{"sku": "SF-RUN-004", "qty": 1}])["cart"]
     checkout = wired.merchant.create_checkout(cart["cart_id"])
@@ -500,6 +556,8 @@ KNOWN_FAKE_CREDENTIALS = {
     # .env.example placeholders — all-x, obviously not a key.
     "rzp_test_xxxxxxxxxxxxxx",
     "rzp_test_XXXXXXXXXXXXXX",
+    # an earlier golive.sh usage line, still in history.
+    "rzp_test_XXXXXXXX",
     # tests/test_config.py — proves the live-key guard refuses them.
     "rzp_live_realmoney",
     "rzp_live_SUPERSECRETVALUE1234",

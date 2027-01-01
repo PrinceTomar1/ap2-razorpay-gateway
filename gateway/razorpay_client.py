@@ -30,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -163,6 +164,11 @@ class Payment:
     def is_failed(self) -> bool:
         return self.status == "failed"
 
+    @property
+    def is_pending(self) -> bool:
+        """Neither captured nor failed: ``created`` or ``authorized``. May yet capture."""
+        return self.status in {"created", "authorized", "pending"}
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -215,6 +221,10 @@ class PaymentRail(Protocol):
     ) -> PaymentLinkRef:
         """A hosted UPI payment link — the fallback instrument."""
         ...
+
+
+def _first_captured(payments: list[Payment]) -> Payment | None:
+    return next((p for p in payments if p.is_captured), None)
 
 
 # ---------------------------------------------------------------------------
@@ -495,8 +505,8 @@ class RazorpayRail:
 
     **There is no server-side API that completes a payment.** A payment is made
     by a human on Razorpay's hosted page. So :meth:`complete_test_payment` does
-    the honest thing — it creates a payment link, prints it, and *polls*
-    ``order.payments`` until a terminal payment appears or the deadline passes.
+    the honest thing — it creates a payment link, prints it, and *polls* the
+    link's payments until a terminal one appears or the deadline passes.
     Pay it with ``success@razorpay`` and you get a capture; pay it with
     ``failure@razorpay`` and you get a decline. That is the whole live check, and
     it is documented in docs/RAZORPAY_TESTING.md.
@@ -534,7 +544,8 @@ class RazorpayRail:
         self.key_id = key_id
         self.poll_timeout_seconds = poll_timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
-        self._notify = notify or (lambda message: print(message))
+        # stderr, because under `make mcp` stdout is the JSON-RPC channel.
+        self._notify = notify or (lambda message: print(message, file=sys.stderr, flush=True))
         self._sleep = sleep
 
     # -- PaymentRail --------------------------------------------------------
@@ -572,10 +583,9 @@ class RazorpayRail:
         See the class docstring: there is no API to pay on a customer's behalf,
         and pretending otherwise would be inventing Razorpay behaviour.
         """
-        existing = self.fetch_order_payments(order_id)
-        for payment in existing:
-            if payment.is_captured:
-                return payment
+        existing = _first_captured(self.fetch_order_payments(order_id))
+        if existing is not None:
+            return existing
 
         link = self.create_upi_payment_link(
             amount=self._order_amount(order_id),
@@ -591,17 +601,28 @@ class RazorpayRail:
 
         deadline = time.monotonic() + self.poll_timeout_seconds
         while time.monotonic() < deadline:
-            for payment in self.fetch_order_payments(order_id):
-                if payment.is_captured:
-                    return payment
-                if payment.is_failed:
-                    raise RailDeclined(
-                        payment.error_description or "the bank declined this payment",
-                        order_id=order_id,
-                        payment=payment,
-                    )
+            payments = self.fetch_order_payments(order_id)
+            captured = _first_captured(payments)
+            if captured is not None:
+                return captured
+            failed = next((p for p in payments if p.is_failed), None)
+            if failed is not None:
+                # The hosted page lets a buyer retry after a decline, so the link
+                # is still payable. Retire it before recovery issues another, or
+                # both could be paid.
+                late = self._retire_link(link.id, order_id)
+                if late is not None:
+                    return late
+                raise RailDeclined(
+                    failed.error_description or "the bank declined this payment",
+                    order_id=order_id,
+                    payment=failed,
+                )
             self._sleep(self.poll_interval_seconds)
 
+        late = self._retire_link(link.id, order_id)
+        if late is not None:
+            return late
         # A timeout, not a decline. The recovery playbook must treat these
         # differently: nobody knows whether this payment happened.
         raise RailTimeout(
@@ -610,9 +631,55 @@ class RazorpayRail:
         )
 
     def fetch_order_payments(self, order_id: str) -> list[Payment]:
-        """GET /v1/orders/{id}/payments — the source of truth after a timeout."""
+        """Every payment made for our order — including those made through its links.
+
+        **A payment link does not pay the order we created.** Razorpay gives each
+        link an order of its own, and no create parameter attaches a link to an
+        existing one. ``GET /v1/orders/{ours}/payments`` therefore stays empty
+        however many times the link is paid. The join is ``reference_id``, which
+        we set to our order id: find the links carrying it, then read the payments
+        on *their* orders.
+
+        Looked up from Razorpay rather than remembered in memory, so the capture
+        probe still works after a restart.
+        """
+        found = self._payments_on(order_id)
+        for link in self._links_for(order_id):
+            link_order = link.get("order_id")
+            if link_order and link_order != order_id:
+                found.extend(self._payments_on(str(link_order)))
+        return found
+
+    def _payments_on(self, order_id: str) -> list[Payment]:
+        """GET /v1/orders/{id}/payments."""
         raw = self._call(lambda: self._client.order.payments(order_id))
-        return [self._to_payment(item, order_id) for item in raw.get("items", [])]
+        return [self._to_payment(item, order_id) for item in raw.get("items") or []]
+
+    def _links_for(self, order_id: str) -> list[dict[str, Any]]:
+        """GET /v1/payment_links?reference_id=… — then filter again ourselves."""
+        raw = self._call(lambda: self._client.payment_link.all({"reference_id": order_id}))
+        links = raw.get("payment_links") or []
+        return [link for link in links if link.get("reference_id") == order_id]
+
+    def _retire_link(self, link_id: str, order_id: str) -> Payment | None:
+        """Cancel a link so it can never be paid later. Returns a capture if one won.
+
+        Razorpay refuses to cancel a paid link, so a refusal means "look again". If
+        it is still unpaid after that, the link's state is unknown and we raise
+        :class:`RailTimeout` rather than let a second link be issued beside it.
+        """
+        try:
+            self._call(lambda: self._client.payment_link.cancel(link_id))
+        except RailError as exc:
+            captured = _first_captured(self.fetch_order_payments(order_id))
+            if captured is not None:
+                return captured
+            raise RailTimeout(
+                f"payment link {link_id} could not be cancelled and may still be payable",
+                order_id=order_id,
+            ) from exc
+        # A payment can land in the instant before the cancel does.
+        return _first_captured(self.fetch_order_payments(order_id))
 
     def create_upi_payment_link(
         self, *, amount: int, description: str, reference_id: str

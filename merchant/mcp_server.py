@@ -178,7 +178,9 @@ def main() -> None:
         raise SystemExit(2) from None
     print(
         f"  merchant MCP server ready — {len(wired.catalog.products)} SKUs, "
-        f"{len(wired.catalog.merchants)} merchants, {wired.rail.name} rail"
+        f"{len(wired.catalog.merchants)} merchants, {wired.rail.name} rail",
+        # Never stdout: on the stdio transport that is the JSON-RPC channel.
+        file=sys.stderr,
     )
     server.run()
 

@@ -161,7 +161,7 @@ cost real money; that is not a README warning.
 **`complete_test_payment` on the real rail creates a payment link and polls.**
 There is no Razorpay API that completes a payment on a customer's behalf. Inventing
 one would have made the live demo smoother and the code wrong. The user pays with
-`success@razorpay` or `failure@razorpay`; the poller reads `order.payments`, which is
+`success@razorpay` or `failure@razorpay`; the poller reads the payments on the link's own order, which is
 the same source of truth Razorpay uses to build the webhook.
 
 **Only `options.checkout.method.upi` is used from the less-common API surface**, and
@@ -483,7 +483,7 @@ guarantees. Absence should not be mistaken for coverage.
 
 The brief said the project "has many errors and does not work properly". Every
 gate was run before anything was touched: 519 tests, ruff clean, mypy strict
-clean, demo deterministic, fresh clone working. `TRIAGE.md` records the real
+clean, demo deterministic, fresh clone working. `docs/archive/TRIAGE.md` records the real
 output. Manufacturing bugs to look diligent would have been the wrong response to
 a premise that turned out not to hold.
 
@@ -665,5 +665,5 @@ nice-to-have.
 
 **README and LIMITATIONS now say "verified in `--fake` mode" in plain sight.**
 The live Razorpay path has never been run against a sandbox by the author. That
-was already in VERIFICATION_REPORT.md §5, but it belonged somewhere a reviewer
+was already in docs/archive/VERIFICATION_REPORT.md §5, but it belonged somewhere a reviewer
 reads first rather than somewhere they might reach.

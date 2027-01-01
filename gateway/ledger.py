@@ -45,6 +45,19 @@ CREATE TABLE IF NOT EXISTS spend_ledger (
 );
 CREATE INDEX IF NOT EXISTS spend_ledger_open_idx ON spend_ledger(open_mandate_id);
 
+-- One row per mandate allowed to reach the rail: its hold on the budget and its
+-- exclusive claim on the checkout. Taken before the order is created, dropped on
+-- a definite failure, kept on capture.
+CREATE TABLE IF NOT EXISTS payment_reservation (
+    payment_mandate_id TEXT PRIMARY KEY,
+    open_mandate_id    TEXT NOT NULL,
+    checkout_hash      TEXT NOT NULL UNIQUE,
+    amount             INTEGER NOT NULL,
+    ts                 TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS payment_reservation_open_idx
+    ON payment_reservation(open_mandate_id);
+
 CREATE TABLE IF NOT EXISTS nonce_registry (
     nonce              TEXT PRIMARY KEY,
     payment_mandate_id TEXT NOT NULL,
@@ -107,6 +120,19 @@ class IdempotencyRecord:
         return self.status in TERMINAL_STATUSES
 
 
+class ReservationRefused(RuntimeError):
+    """This payment lost a race the verifier could not have seen.
+
+    ``kind`` is ``budget``, ``checkout`` or ``nonce``. Raised before any order
+    exists, so nothing has been charged.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
 class Ledger:
     """The mutating ledger. Held by the payment processor, never by the verifier."""
 
@@ -149,6 +175,77 @@ class Ledger:
         except sqlite3.IntegrityError:
             return False
         return True
+
+    def reserve(
+        self,
+        *,
+        payment_mandate_id: str,
+        open_mandate_id: str,
+        checkout_hash: str,
+        amount: int,
+        budget_max: int | None,
+        nonce: str,
+    ) -> None:
+        """Atomically claim budget, checkout and nonce for one mandate, or refuse.
+
+        The verifier is a pure function over a snapshot, so two *different*
+        mandates verified at the same instant both see the same unspent budget and
+        the same unpaid checkout, and both get ALLOW — correctly, each on its own.
+        Something has to decide between them, and it has to do so in the same
+        transaction that records the decision. This is that step.
+
+        Re-entrant for the same mandate, because recovery retries under it.
+        """
+        now = utcnow().isoformat()
+        with self.db.transaction() as conn:
+            owner = conn.execute(
+                "SELECT payment_mandate_id FROM nonce_registry WHERE nonce = ?", (nonce,)
+            ).fetchone()
+            if owner is not None and owner["payment_mandate_id"] != payment_mandate_id:
+                raise ReservationRefused(
+                    "nonce", "This authorisation token was already used by a different mandate."
+                )
+            held = conn.execute(
+                "SELECT payment_mandate_id FROM payment_reservation WHERE checkout_hash = ?",
+                (checkout_hash,),
+            ).fetchone()
+            if held is not None and held["payment_mandate_id"] != payment_mandate_id:
+                raise ReservationRefused(
+                    "checkout",
+                    "Another payment mandate is already paying, or has paid, for this checkout.",
+                )
+            if budget_max is not None:
+                committed = conn.execute(
+                    "SELECT (SELECT COALESCE(SUM(amount), 0) FROM spend_ledger"
+                    "         WHERE open_mandate_id = ? AND payment_mandate_id != ?)"
+                    "     + (SELECT COALESCE(SUM(amount), 0) FROM payment_reservation"
+                    "         WHERE open_mandate_id = ? AND payment_mandate_id != ?"
+                    "           AND payment_mandate_id NOT IN"
+                    "               (SELECT payment_mandate_id FROM spend_ledger)) AS total",
+                    (open_mandate_id, payment_mandate_id) * 2,
+                ).fetchone()["total"]
+                if committed + amount > budget_max:
+                    raise ReservationRefused(
+                        "budget",
+                        "Other payments already in progress have taken the remaining budget.",
+                    )
+            conn.execute(
+                "INSERT OR IGNORE INTO nonce_registry (nonce, payment_mandate_id, ts)"
+                " VALUES (?, ?, ?)",
+                (nonce, payment_mandate_id, now),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO payment_reservation"
+                " (payment_mandate_id, open_mandate_id, checkout_hash, amount, ts)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (payment_mandate_id, open_mandate_id, checkout_hash, amount, now),
+            )
+
+    def release_reservation(self, payment_mandate_id: str) -> None:
+        """Give back budget and checkout. Only after a *definite* failure."""
+        self.db.execute(
+            "DELETE FROM payment_reservation WHERE payment_mandate_id = ?", (payment_mandate_id,)
+        )
 
     def record_spend(
         self,

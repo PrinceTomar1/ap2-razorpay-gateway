@@ -1,36 +1,23 @@
 #!/usr/bin/env bash
-# Usage:  ./golive.sh rzp_test_XXXXXXXX YOUR_SECRET_HERE
+# Put Razorpay TEST keys in .env, check them, then run the live demo.
+# Prompts for the secret so it never lands in shell history or `ps` output.
+# Usage:  ./golive.sh
 set -euo pipefail
-[ $# -eq 2 ] || { echo "usage: ./golive.sh <key_id> <key_secret>"; exit 1; }
-KEY_ID="$1"; KEY_SECRET="$2"
+cd "$(dirname "${BASH_SOURCE[0]}")"
+[ -f .env ] || cp .env.example .env
 
-python3 - "$KEY_ID" "$KEY_SECRET" <<'PY'
-import pathlib, re, sys
-kid, sec = sys.argv[1], sys.argv[2]
-p = pathlib.Path(".env"); t = p.read_text()
-def setkv(t, k, v):
-    return re.sub(rf"^{k}=.*$", f"{k}={v}", t, flags=re.M) if re.search(rf"^{k}=", t, re.M) else t + f"\n{k}={v}\n"
-t = setkv(t, "RAZORPAY_KEY_ID", kid)
-t = setkv(t, "RAZORPAY_KEY_SECRET", sec)
-t = setkv(t, "PAYMENT_RAIL", "razorpay")
-p.write_text(t)
-print("  .env updated — PAYMENT_RAIL=razorpay")
+read -rp  "Razorpay test key id (rzp_test_...): " KEY_ID
+read -rsp "Razorpay test key secret (hidden):   " KEY_SECRET; echo
+case "$KEY_ID" in rzp_test_*) ;; *) echo "not a test-mode key id; refusing" >&2; exit 1 ;; esac
+
+KEY_ID="$KEY_ID" KEY_SECRET="$KEY_SECRET" python3 - <<'PY'
+import os, pathlib
+new = {"RAZORPAY_KEY_ID": os.environ["KEY_ID"], "RAZORPAY_KEY_SECRET": os.environ["KEY_SECRET"]}
+path = pathlib.Path(".env")
+kept = [l for l in path.read_text().splitlines() if l.split("=", 1)[0] not in new]
+path.write_text("\n".join(kept + [f"{k}={v}" for k, v in new.items()]) + "\n")
+path.chmod(0o600)
 PY
 
-echo "  verifying the credentials against Razorpay before the demo..."
-.venv/bin/python - <<'PY'
-import os, sys, razorpay
-sys.path.insert(0, ".")
-from gateway.config import load_dotenv
-load_dotenv()
-c = razorpay.Client(auth=(os.environ["RAZORPAY_KEY_ID"], os.environ["RAZORPAY_KEY_SECRET"]))
-try:
-    o = c.order.create({"amount": 100, "currency": "INR", "payment_capture": 0})
-    print(f"  ✓ credentials work — test order {o['id']} created")
-except Exception as e:
-    print(f"  ✗ credentials rejected: {e}")
-    raise SystemExit(1)
-PY
-
-echo "  running the live demo..."
+make keys
 make demo LIVE=1
